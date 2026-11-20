@@ -4,6 +4,7 @@ mod reaper {
     pub use rpp_parser::parser::Element;
 }
 
+use crate::colors::bold;
 use std::path::PathBuf;
 use std::{
     fmt::Display,
@@ -16,23 +17,33 @@ use std::{
 #[allow(dead_code)]
 #[derive(Debug)]
 pub struct ReaperItem {
-    name: String,
-    source_path: PathBuf,
+    pub name: String,
+    pub source_path: PathBuf,
 }
 
 #[allow(dead_code)]
 #[derive(Debug)]
 pub struct ReaperTrack {
-    name: String,
-    items: Vec<ReaperItem>,
+    pub name: String,
+    pub items: Vec<ReaperItem>,
 }
 
 #[allow(dead_code)]
 #[derive(Debug)]
 pub struct ReaperProject {
-    name: String,
-    path: PathBuf,
-    tracks: Vec<ReaperTrack>,
+    pub name: String,
+    pub path: PathBuf,
+    pub tracks: Vec<ReaperTrack>,
+}
+
+impl ReaperProject {
+    pub fn get_item_media_path(&self, item: &ReaperItem) -> PathBuf {
+        let project_dir = self
+            .path
+            .parent()
+            .expect("BUG: Reaper project must have parent directory.");
+        project_dir.join(&item.source_path)
+    }
 }
 
 fn is_element_tagged<'a>(
@@ -121,7 +132,10 @@ fn dev_dump_and_diff_failed_rpp_file(path: &Path, filtered: &str, parse_error: &
 }
 
 pub fn parse_reaper_project_media_files(path: &Path) -> ReaperProject {
-    println!("\n### Parsing .rpp {}", path.display());
+    println!(
+        "{}",
+        bold(&format!("\n### Parsing .rpp {}", path.display()))
+    );
 
     let text: String = fs::read_to_string(path).unwrap();
     let filtered: String = strip_useless_blocks(&text);

@@ -1,8 +1,12 @@
 mod scanner {}
 
 use globset::GlobSet;
-use std::path::PathBuf;
-use std::{fmt, fs, path::Path};
+use std::{
+    fmt,
+    fs::{self, File},
+    io::{self, BufRead, BufReader, ErrorKind},
+    path::{Path, PathBuf},
+};
 
 #[derive(PartialEq)]
 pub enum FsFileType {
@@ -83,4 +87,31 @@ pub fn scan(
         }
         dir_queue.extend(child_dirs);
     }
+}
+
+pub fn read_fs_entries_from_file(path: &std::path::Path) -> io::Result<Vec<FsEntry>> {
+    let reader = BufReader::new(File::open(path)?);
+    let mut entries = Vec::new();
+
+    for line in reader.lines() {
+        let line = line?;
+        let (kind, path) = line
+            .split_once(' ')
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "invalid entry line"))?;
+
+        let ftype = match kind {
+            "S" => FsFileType::Symlink,
+            "D" => FsFileType::Dir,
+            "F" => FsFileType::File,
+            "O" => FsFileType::Other,
+            _ => return Err(io::Error::new(ErrorKind::InvalidData, "unknown file type")),
+        };
+
+        entries.push(FsEntry {
+            ftype,
+            path: PathBuf::from(path),
+        });
+    }
+
+    Ok(entries)
 }
