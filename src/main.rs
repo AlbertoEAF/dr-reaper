@@ -9,14 +9,13 @@ use std::{
     io,
     io::{BufRead, BufReader, Write},
     path::Path,
+    process::{Command, Stdio},
 };
 
-fn wait_for_enter() -> std::io::Result<()> {
-    print!("Press Enter to continue...");
-    io::stdout().flush()?; // Show the prompt before waiting
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    Ok(())
+mod reaper {
+    pub use rpp_parser::parser::parse_element;
+    pub use rpp_parser::parser::Child;
+    pub use rpp_parser::parser::Element;
 }
 
 #[derive(Parser)]
@@ -37,6 +36,7 @@ struct Args {
     exclude_paths_file: Option<PathBuf>,
 }
 
+#[derive(PartialEq)]
 enum FsFileType {
     Symlink,
     Dir,
@@ -73,7 +73,7 @@ struct FsEntry {
 fn visit(
     path: &Path,
     fs_entries: &mut Vec<FsEntry>,
-    follow_symlinks: bool,
+    //    follow_symlinks: bool,
     exclude_globset: &GlobSet,
 ) {
     let mut dir_queue = vec![path.to_path_buf()];
@@ -101,13 +101,12 @@ fn visit(
             };
             let path = entry.path();
             let ftype = match entry.file_type() {
-                Ok(file_type) => file_type,
+                Ok(ftype) => parse_file_type(ftype),
                 Err(err) => {
                     eprintln!("Cannot get type for {}: {err}", path.display());
                     continue;
                 }
             };
-            let ftype = parse_file_type(entry.file_type().unwrap());
             if let FsFileType::Dir = ftype {
                 child_dirs.push(path.clone());
             }
@@ -127,6 +126,194 @@ fn read_exclude_paths(path: &Path) -> Result<GlobSet, Box<dyn Error>> {
     }
 
     Ok(builder.build()?)
+}
+
+fn walk(element: &reaper::Element, depth: usize) {
+    let indent = "  ".repeat(depth);
+    println!("{indent}{:?} {:?}", element.tag, element.attr);
+
+    for child in &element.children {
+        match child {
+            reaper::Child::Line(line) => {
+                println!("{indent}  Line: {line:?}");
+            }
+            reaper::Child::Element(nested) => {
+                walk(nested, depth + 1);
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ReaperItem {
+    name: String,
+    source_path: PathBuf,
+}
+
+#[derive(Debug)]
+struct ReaperTrack {
+    name: String,
+    items: Vec<ReaperItem>,
+}
+
+fn find_reaper_line_tagged(children: &[reaper::Child], tag: &str) -> Option<String> {
+    children.iter().find_map(|c| match c {
+        reaper::Child::Line(line) if line.first() == Some(&tag) => {
+            line.get(1).copied().map(str::to_owned)
+        }
+        _ => None,
+    })
+}
+
+/// Makes things faster and skips the bug in parsing extensions in rpp-parser e.g. with mcu_klinke
+fn strip_useless_blocks(text: &str) -> String {
+    let mut skip_depth = 0;
+
+    text.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if skip_depth == 0 {
+                if trimmed == "<EXTENSIONS"
+                    || trimmed.starts_with("<VST ")
+                    || trimmed.starts_with("<SOURCE MIDI")
+                {
+                    skip_depth = 1;
+                    return None;
+                }
+            } else {
+                if trimmed == ">" {
+                    skip_depth -= 1;
+                } else if trimmed.starts_with("<") {
+                    skip_depth += 1;
+                }
+                return None;
+            }
+
+            Some(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn parse_reaper_project_media_files(path: &Path) {
+    println!("\n### Parsing .rpp {}", path.display());
+
+    let text: String = fs::read_to_string(path).unwrap();
+    let filtered: String = strip_useless_blocks(&text);
+    //    rpf_file.write_all(filtered.as_bytes()).unwrap();
+    println!(
+        "filtered from {}B to {}B. parsing...",
+        text.len(),
+        filtered.len()
+    );
+
+    /*
+        let myrpf = std::path::Path::new("/tmp/reaper-missing-files-finder.myrpf");
+        eprintln!(
+            "Creating diagnostic file at {} and launching comparison",
+            myrpf.display()
+        );
+
+        let mut file = fs::File::create(myrpf).unwrap();
+        file.write_all(filtered.as_bytes()).unwrap();
+        drop(file);
+    */
+
+    let project = match reaper::parse_element(&filtered) {
+        Ok(project) => project,
+        Err(parse_error) => {
+            eprintln!("ERROR parsing project file: {parse_error}");
+            let myrpf = std::path::Path::new("/tmp/reaper-missing-files-finder.myrpf");
+            eprintln!(
+                "Creating diagnostic file at {} and launching comparison",
+                myrpf.display()
+            );
+
+            let mut file = fs::File::create(myrpf).unwrap();
+            file.write_all(filtered.as_bytes()).unwrap();
+            drop(file); // Ensure the file is closed before launching the comparison.
+
+            match Command::new("bcompare")
+                .arg(path)
+                .arg(myrpf)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(_child) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    // diff exits with status 1 when files differ; that's normal.
+                    Command::new("diff")
+                        .arg("-u")
+                        .arg(path)
+                        .arg(myrpf)
+                        .status()
+                        .expect("Could not launch diff");
+                }
+                Err(e) => panic!("Could not launch bcompare: {e}"),
+            }
+
+            panic!("Could not parse project: {parse_error}");
+        }
+    };
+    println!(
+        "{:?} {:?} {:?}",
+        project.tag,
+        project.attr,
+        project.children.len()
+    );
+
+    //walk(&project, 0);
+    let mut tracks = Vec::new();
+
+    for child in &project.children {
+        if let reaper::Child::Element(track) = child {
+            if track.tag == "TRACK" {
+                let track_name = find_reaper_line_tagged(&track.children, "NAME")
+                    .expect("Could not find track name!");
+
+                /*
+                let mut items = Vec::new();
+                                track
+                                    .children
+                                    .iter()
+                                    .filter(|el| el.tag == "ITEM")
+                                    .map(|item| {
+                                        let item_name = item
+                                            .children
+                                            .iter()
+                                            .find(|x| matches!(x, reaper::Child::Line(line) if line.tag == "NAME"));
+                                        let source = item
+                                            .children
+                                            .iter()
+                                            .find(|x| matches!(x, reaper::Child::Element(s) if s.tag == "SOURCE"));
+                                    })
+                                    .collect();
+                */
+                tracks.push(ReaperTrack {
+                    name: track_name,
+                    items: Vec::new(),
+                });
+            }
+        }
+    }
+
+    println!("{:?}", tracks);
+}
+
+fn filter_rpp_projects(fs_entries: &[FsEntry]) -> Vec<PathBuf> {
+    fs_entries
+        .iter()
+        .filter(|entry| {
+            entry.ftype == FsFileType::File
+                && entry
+                    .path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rpp"))
+        })
+        .map(|entry| entry.path.clone())
+        .collect()
 }
 
 fn main() -> std::io::Result<()> {
@@ -159,11 +346,17 @@ fn main() -> std::io::Result<()> {
     visit(
         &args.root,
         &mut fs_entries,
-        args.follow_links,
+        //args.follow_links,
         &exclude_globs,
     );
     let elapsed = ti.elapsed();
     println!("Found {} entries in {elapsed:?}", fs_entries.len());
+
+    for entry in &filter_rpp_projects(&fs_entries) {
+        println!("{}", entry.display());
+
+        parse_reaper_project_media_files(entry);
+    }
 
     println!("Writing listing to disk...");
 
