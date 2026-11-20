@@ -1,22 +1,19 @@
+mod reaper;
+mod scanner;
+
 use clap::Parser;
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use scanner::{FsEntry, FsFileType};
 use std::path::PathBuf;
 use std::time::Instant;
 use std::{
     error::Error,
-    fmt, fs,
+    fs,
     fs::File,
     io,
     io::{BufRead, BufReader, Write},
     path::Path,
-    process::{Command, Stdio},
 };
-
-mod reaper {
-    pub use rpp_parser::parser::parse_element;
-    pub use rpp_parser::parser::Child;
-    pub use rpp_parser::parser::Element;
-}
 
 #[derive(Parser)]
 struct Args {
@@ -36,86 +33,6 @@ struct Args {
     exclude_paths_file: Option<PathBuf>,
 }
 
-#[derive(PartialEq)]
-enum FsFileType {
-    Symlink,
-    Dir,
-    File,
-    Other,
-}
-
-impl fmt::Display for FsFileType {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let s = match self {
-            FsFileType::Symlink => "S",
-            FsFileType::Dir => "D",
-            FsFileType::File => "F",
-            FsFileType::Other => "O",
-        };
-        write!(f, "{}", s)
-    }
-}
-
-fn parse_file_type(ft: fs::FileType) -> FsFileType {
-    match ft {
-        ft if ft.is_symlink() => FsFileType::Symlink,
-        ft if ft.is_dir() => FsFileType::Dir,
-        ft if ft.is_file() => FsFileType::File,
-        _ => FsFileType::Other,
-    }
-}
-
-struct FsEntry {
-    ftype: FsFileType,
-    path: PathBuf,
-}
-
-fn visit(
-    path: &Path,
-    fs_entries: &mut Vec<FsEntry>,
-    //    follow_symlinks: bool,
-    exclude_globset: &GlobSet,
-) {
-    let mut dir_queue = vec![path.to_path_buf()];
-
-    while let Some(dir) = dir_queue.pop() {
-        if exclude_globset.is_match(&dir) {
-            continue; // skipping.
-        }
-        // println!("scanning {}", dir.display());
-        let dir_entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(err) => {
-                eprintln!("Cannot read dir {}: {err}", dir.display());
-                continue;
-            }
-        };
-        let mut child_dirs = Vec::new();
-        for entry in dir_entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(err) => {
-                    eprintln!("Cannot read {}: {err}", dir.display());
-                    continue;
-                }
-            };
-            let path = entry.path();
-            let ftype = match entry.file_type() {
-                Ok(ftype) => parse_file_type(ftype),
-                Err(err) => {
-                    eprintln!("Cannot get type for {}: {err}", path.display());
-                    continue;
-                }
-            };
-            if let FsFileType::Dir = ftype {
-                child_dirs.push(path.clone());
-            }
-            fs_entries.push(FsEntry { ftype, path });
-        }
-        dir_queue.extend(child_dirs);
-    }
-}
-
 fn read_exclude_paths(path: &Path) -> Result<GlobSet, Box<dyn Error>> {
     let file = File::open(path)?;
     let reader = BufReader::new(file);
@@ -126,172 +43,6 @@ fn read_exclude_paths(path: &Path) -> Result<GlobSet, Box<dyn Error>> {
     }
 
     Ok(builder.build()?)
-}
-
-#[derive(Debug)]
-struct ReaperItem {
-    name: String,
-    source_path: PathBuf,
-}
-
-#[derive(Debug)]
-struct ReaperTrack {
-    name: String,
-    items: Vec<ReaperItem>,
-}
-
-#[derive(Debug)]
-struct ReaperProject {
-    name: String,
-    path: PathBuf,
-    tracks: Vec<ReaperTrack>,
-}
-
-fn find_reaper_line_tagged(children: &[reaper::Child], tag: &str) -> Option<String> {
-    children.iter().find_map(|c| match c {
-        reaper::Child::Line(line) if line.first() == Some(&tag) => {
-            line.get(1).copied().map(str::to_owned)
-        }
-        _ => None,
-    })
-}
-
-/// Makes things faster and skips the bug in parsing extensions in rpp-parser e.g. with mcu_klinke
-fn strip_useless_blocks(text: &str) -> String {
-    let mut skip_depth = 0;
-
-    text.lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if skip_depth == 0 {
-                if trimmed == "<EXTENSIONS"
-                    || trimmed.starts_with("<VST ")
-                    || trimmed.starts_with("<SOURCE MIDI")
-                {
-                    skip_depth = 1;
-                    return None;
-                }
-            } else {
-                if trimmed == ">" {
-                    skip_depth -= 1;
-                } else if trimmed.starts_with("<") {
-                    skip_depth += 1;
-                }
-                return None;
-            }
-
-            Some(line)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn is_element_tagged<'a>(
-    child: &'a reaper::Child<'a>,
-    tag: &str,
-) -> Option<&'a reaper::Element<'a>> {
-    match child {
-        reaper::Child::Element(element) if element.tag == tag => Some(element),
-        _ => None,
-    }
-}
-
-fn parse_reaper_project_media_files(path: &Path) {
-    println!("\n### Parsing .rpp {}", path.display());
-
-    let text: String = fs::read_to_string(path).unwrap();
-    let filtered: String = strip_useless_blocks(&text);
-    let project = match reaper::parse_element(&filtered) {
-        Ok(project) => project,
-        Err(parse_error) => {
-            eprintln!("ERROR parsing project file: {parse_error}");
-            let myrpf = std::path::Path::new("/tmp/reaper-missing-files-finder.myrpf");
-            eprintln!(
-                "Creating diagnostic file at {} and launching comparison",
-                myrpf.display()
-            );
-
-            let mut file = fs::File::create(myrpf).unwrap();
-            file.write_all(filtered.as_bytes()).unwrap();
-            drop(file); // Ensure the file is closed before launching the comparison.
-
-            match Command::new("bcompare")
-                .arg(path)
-                .arg(myrpf)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                Ok(_child) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    // diff exits with status 1 when files differ; that's normal.
-                    Command::new("diff")
-                        .arg("-u")
-                        .arg(path)
-                        .arg(myrpf)
-                        .status()
-                        .expect("Could not launch diff");
-                }
-                Err(e) => panic!("Could not launch bcompare: {e}"),
-            }
-
-            panic!("Could not parse project: {parse_error}");
-        }
-    };
-    println!(
-        "{:?} {:?} {:?}",
-        project.tag,
-        project.attr,
-        project.children.len()
-    );
-
-    let mut tracks = Vec::new();
-
-    for child in &project.children {
-        if let reaper::Child::Element(track) = child {
-            if track.tag == "TRACK" {
-                let track_name = find_reaper_line_tagged(&track.children, "NAME")
-                    .expect("Could not find track name!");
-
-                let items = track
-                    .children
-                    .iter()
-                    .filter_map(|child| is_element_tagged(child, "ITEM"))
-                    .filter_map(|item| {
-                        let item_name = find_reaper_line_tagged(&item.children, "NAME")?;
-
-                        let source = item
-                            .children
-                            .iter()
-                            .filter_map(|child| is_element_tagged(child, "SOURCE"))
-                            .find_map(|src| find_reaper_line_tagged(&src.children, "FILE"))?;
-
-                        Some(ReaperItem {
-                            name: item_name,
-                            source_path: PathBuf::from(source.replace('\\', "/")),
-                        })
-                    })
-                    .collect();
-
-                tracks.push(ReaperTrack {
-                    name: track_name,
-                    items: items,
-                });
-            }
-        }
-    }
-
-    let reaper_project = ReaperProject {
-        name: path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .expect("Path has no valid UTF-8 file stem")
-            .to_owned(),
-        path: path.to_path_buf(),
-        tracks: tracks,
-    };
-    println!("{:?}", reaper_project);
 }
 
 fn filter_rpp_projects(fs_entries: &[FsEntry]) -> Vec<PathBuf> {
@@ -337,7 +88,7 @@ fn main() -> std::io::Result<()> {
     };
 
     let ti = Instant::now();
-    visit(
+    scanner::scan(
         &root,
         &mut fs_entries,
         //args.follow_links,
@@ -349,7 +100,7 @@ fn main() -> std::io::Result<()> {
     for entry in &filter_rpp_projects(&fs_entries) {
         println!("{}", entry.display());
 
-        parse_reaper_project_media_files(&std::path::absolute(entry).unwrap());
+        reaper::parse_reaper_project_media_files(&std::path::absolute(entry).unwrap());
     }
 
     println!("Writing listing to disk...");
