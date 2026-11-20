@@ -128,22 +128,6 @@ fn read_exclude_paths(path: &Path) -> Result<GlobSet, Box<dyn Error>> {
     Ok(builder.build()?)
 }
 
-fn walk(element: &reaper::Element, depth: usize) {
-    let indent = "  ".repeat(depth);
-    println!("{indent}{:?} {:?}", element.tag, element.attr);
-
-    for child in &element.children {
-        match child {
-            reaper::Child::Line(line) => {
-                println!("{indent}  Line: {line:?}");
-            }
-            reaper::Child::Element(nested) => {
-                walk(nested, depth + 1);
-            }
-        }
-    }
-}
-
 #[derive(Debug)]
 struct ReaperItem {
     name: String,
@@ -154,6 +138,13 @@ struct ReaperItem {
 struct ReaperTrack {
     name: String,
     items: Vec<ReaperItem>,
+}
+
+#[derive(Debug)]
+struct ReaperProject {
+    name: String,
+    path: PathBuf,
+    tracks: Vec<ReaperTrack>,
 }
 
 fn find_reaper_line_tagged(children: &[reaper::Child], tag: &str) -> Option<String> {
@@ -195,30 +186,21 @@ fn strip_useless_blocks(text: &str) -> String {
         .join("\n")
 }
 
+fn is_element_tagged<'a>(
+    child: &'a reaper::Child<'a>,
+    tag: &str,
+) -> Option<&'a reaper::Element<'a>> {
+    match child {
+        reaper::Child::Element(element) if element.tag == tag => Some(element),
+        _ => None,
+    }
+}
+
 fn parse_reaper_project_media_files(path: &Path) {
     println!("\n### Parsing .rpp {}", path.display());
 
     let text: String = fs::read_to_string(path).unwrap();
     let filtered: String = strip_useless_blocks(&text);
-    //    rpf_file.write_all(filtered.as_bytes()).unwrap();
-    println!(
-        "filtered from {}B to {}B. parsing...",
-        text.len(),
-        filtered.len()
-    );
-
-    /*
-        let myrpf = std::path::Path::new("/tmp/reaper-missing-files-finder.myrpf");
-        eprintln!(
-            "Creating diagnostic file at {} and launching comparison",
-            myrpf.display()
-        );
-
-        let mut file = fs::File::create(myrpf).unwrap();
-        file.write_all(filtered.as_bytes()).unwrap();
-        drop(file);
-    */
-
     let project = match reaper::parse_element(&filtered) {
         Ok(project) => project,
         Err(parse_error) => {
@@ -264,7 +246,6 @@ fn parse_reaper_project_media_files(path: &Path) {
         project.children.len()
     );
 
-    //walk(&project, 0);
     let mut tracks = Vec::new();
 
     for child in &project.children {
@@ -273,33 +254,44 @@ fn parse_reaper_project_media_files(path: &Path) {
                 let track_name = find_reaper_line_tagged(&track.children, "NAME")
                     .expect("Could not find track name!");
 
-                /*
-                let mut items = Vec::new();
-                                track
-                                    .children
-                                    .iter()
-                                    .filter(|el| el.tag == "ITEM")
-                                    .map(|item| {
-                                        let item_name = item
-                                            .children
-                                            .iter()
-                                            .find(|x| matches!(x, reaper::Child::Line(line) if line.tag == "NAME"));
-                                        let source = item
-                                            .children
-                                            .iter()
-                                            .find(|x| matches!(x, reaper::Child::Element(s) if s.tag == "SOURCE"));
-                                    })
-                                    .collect();
-                */
+                let items = track
+                    .children
+                    .iter()
+                    .filter_map(|child| is_element_tagged(child, "ITEM"))
+                    .filter_map(|item| {
+                        let item_name = find_reaper_line_tagged(&item.children, "NAME")?;
+
+                        let source = item
+                            .children
+                            .iter()
+                            .filter_map(|child| is_element_tagged(child, "SOURCE"))
+                            .find_map(|src| find_reaper_line_tagged(&src.children, "FILE"))?;
+
+                        Some(ReaperItem {
+                            name: item_name,
+                            source_path: PathBuf::from(source.replace('\\', "/")),
+                        })
+                    })
+                    .collect();
+
                 tracks.push(ReaperTrack {
                     name: track_name,
-                    items: Vec::new(),
+                    items: items,
                 });
             }
         }
     }
 
-    println!("{:?}", tracks);
+    let reaper_project = ReaperProject {
+        name: path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .expect("Path has no valid UTF-8 file stem")
+            .to_owned(),
+        path: path.to_path_buf(),
+        tracks: tracks,
+    };
+    println!("{:?}", reaper_project);
 }
 
 fn filter_rpp_projects(fs_entries: &[FsEntry]) -> Vec<PathBuf> {
@@ -334,17 +326,19 @@ fn main() -> std::io::Result<()> {
 
     let mut fs_entries = vec![];
 
-    let root_type = fs::symlink_metadata(&args.root)
+    let root = std::path::absolute(&args.root)?;
+
+    let root_type = fs::symlink_metadata(&root)
         .expect("Cannot inspect root dir")
         .file_type();
     if !root_type.is_dir() {
-        eprintln!("Root path is not a dir: {}", args.root.display());
+        eprintln!("Root path is not a dir: {}", root.display());
         std::process::exit(2);
     };
 
     let ti = Instant::now();
     visit(
-        &args.root,
+        &root,
         &mut fs_entries,
         //args.follow_links,
         &exclude_globs,
@@ -355,7 +349,7 @@ fn main() -> std::io::Result<()> {
     for entry in &filter_rpp_projects(&fs_entries) {
         println!("{}", entry.display());
 
-        parse_reaper_project_media_files(entry);
+        parse_reaper_project_media_files(&std::path::absolute(entry).unwrap());
     }
 
     println!("Writing listing to disk...");
