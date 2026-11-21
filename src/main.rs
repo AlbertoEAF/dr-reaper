@@ -13,8 +13,7 @@ use std::{
     error::Error,
     fs,
     fs::File,
-    io,
-    io::{BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Write},
     path::Path,
 };
 
@@ -66,8 +65,42 @@ fn filter_rpp_projects(fs_entries: &[FsEntry]) -> Vec<PathBuf> {
         .collect()
 }
 
-fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> Vec<PathBuf> {
-    println!("Scanning missing media in {}", rpp.path.display());
+fn choose_path(candidates: &[&Path]) -> io::Result<Option<PathBuf>> {
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+
+    println!("Choose a file to use:");
+    for (i, path) in candidates.iter().enumerate() {
+        println!("  {}) {}", i + 1, path.display());
+    }
+
+    loop {
+        print!(
+            "Selection [1-{}, 0 to skip, e to abort]: ",
+            candidates.len()
+        );
+        io::stdout().flush()?;
+
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+
+        if input.trim() == "e" {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "User aborted"));
+        }
+
+        match input.trim().parse::<usize>() {
+            Ok(0) => return Ok(None),
+            Ok(n) if n <= candidates.len() => {
+                return Ok(Some(candidates[n - 1].to_path_buf()));
+            }
+            _ => println!("Please enter a number from 0 to {}.", candidates.len()),
+        }
+    }
+}
+
+fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> io::Result<Vec<PathBuf>> {
+    println!("> Scanning missing media in {}", rpp.path.display());
 
     let path_set: HashSet<&Path> = fs_entries.iter().map(|f| f.path.as_path()).collect();
 
@@ -82,27 +115,82 @@ fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> Vec<Pa
                 // needs media online, but is what we want! todo change back.
                 //if !path_set.contains(&item_media_path.as_path()) {
                 eprintln!(
-                    "Missing project media '{}' @ track='{}' item='{}'",
+                    "Missing media: '{}' \n Track: {} Item: {}",
                     item.source_path.display(),
                     track.name,
                     item.name,
                 );
 
                 let file_name = item_media_path.file_name();
-                let mut candidate_num = 0;
-                for candidate_path in &path_set {
-                    if candidate_path.file_name() == file_name {
-                        println!(
-                            " >> Possible alternative path {}: {}",
-                            candidate_num,
-                            candidate_path.display()
-                        );
-                        candidate_num += 1;
-                    }
-                }
+                let candidates: Vec<&Path> = path_set
+                    .iter()
+                    .copied()
+                    .filter(|p| p.file_name() == file_name)
+                    .collect();
 
-                if candidate_num == 0 {
+                if candidates.len() == 0 {
                     missing_nonfixable.push(item_media_path);
+                } else {
+                    let Some(chosen_src_path) = choose_path(&candidates)? else {
+                        continue; // User skipped.
+                    };
+                    let chosen_src_path = chosen_src_path
+                        .canonicalize()
+                        .expect("Could not find src media file to copy.");
+
+                    let destination_dir = item_media_path
+                        .parent()
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "Destination path has no parent directory",
+                            )
+                        })?
+                        .canonicalize()?;
+
+                    let destination_name = item_media_path.file_name().ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "Destination path has no filename",
+                        )
+                    })?;
+
+                    let destination = destination_dir.join(destination_name);
+
+                    let project_dir = rpp
+                        .path
+                        .parent()
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "Project path has no parent directory",
+                            )
+                        })?
+                        .canonicalize()?;
+
+                    if !destination.starts_with(&project_dir) {
+                        eprintln!(
+                            "WARNING: the destination path '{}' is outside the project folder '{}'",
+                            item_media_path.display(),
+                            project_dir.display()
+                        );
+                    }
+                    println!(
+                        "INFO: Will copy '{}' to '{}'",
+                        item_media_path.display(),
+                        project_dir.display()
+                    );
+                    println!("Copy file to project [y/N]? ");
+                    io::stdout().flush().unwrap();
+
+                    let mut input = String::new();
+                    io::stdin().read_line(&mut input).unwrap();
+                    if input.trim().eq_ignore_ascii_case("y") {
+                        fs::copy(chosen_src_path, item_media_path)?;
+                        println!("Item copied successfuly");
+                    } else {
+                        println!("User skipped copy.");
+                    }
                 }
             }
         }
@@ -125,7 +213,7 @@ fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> Vec<Pa
         ))
     );
 
-    missing_nonfixable
+    Ok(missing_nonfixable)
 }
 
 fn read_or_rescan_fs_entries(args: &Args, root: &Path, exclude_globs: &GlobSet) -> Vec<FsEntry> {
@@ -196,7 +284,7 @@ fn main() -> std::io::Result<()> {
 
         let rpp = reaper::parse_reaper_project_media_files(&std::path::absolute(entry).unwrap());
 
-        scan_missing_rpp_media(&rpp, &fs_entries);
+        scan_missing_rpp_media(&rpp, &fs_entries)?;
     }
 
     Ok(())
