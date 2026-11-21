@@ -72,23 +72,39 @@ fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> Vec<Pa
     let path_set: HashSet<&Path> = fs_entries.iter().map(|f| f.path.as_path()).collect();
 
     let mut items_count = 0;
-    let mut fixable_count = 0;
     let mut missing_nonfixable = Vec::new();
     for track in &rpp.tracks {
         for item in &track.items {
+            items_count += 1;
             let item_media_path = rpp.get_item_media_path(item);
 
-            //if !item_media_path.exists() { // needs media online, but is what we want! todo change back.
-            if !path_set.contains(&item_media_path.as_path()) {
+            if !item_media_path.exists() {
+                // needs media online, but is what we want! todo change back.
+                //if !path_set.contains(&item_media_path.as_path()) {
                 eprintln!(
                     "Missing project media '{}' @ track='{}' item='{}'",
                     item.source_path.display(),
                     track.name,
                     item.name,
                 );
-                missing_nonfixable.push(item_media_path);
+
+                let file_name = item_media_path.file_name();
+                let mut candidate_num = 0;
+                for candidate_path in &path_set {
+                    if candidate_path.file_name() == file_name {
+                        println!(
+                            " >> Possible alternative path {}: {}",
+                            candidate_num,
+                            candidate_path.display()
+                        );
+                        candidate_num += 1;
+                    }
+                }
+
+                if candidate_num == 0 {
+                    missing_nonfixable.push(item_media_path);
+                }
             }
-            items_count += 1;
         }
     }
 
@@ -104,7 +120,7 @@ fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> Vec<Pa
             "{} {} missing non-fixable / {} missing fixable / {} total items",
             emoji,
             missing_nonfixable.len(),
-            fixable_count,
+            items_count - missing_nonfixable.len(),
             items_count
         ))
     );
