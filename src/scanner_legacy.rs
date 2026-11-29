@@ -1,4 +1,4 @@
-mod scanner {}
+mod scanner_legacy {}
 
 use globset::GlobSet;
 use std::{

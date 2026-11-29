@@ -1,8 +1,8 @@
 use reaper_doctor::{
     colors,
+    fsentries::{self, scan, FsEntriesIndex},
     reaper::ReaperProject,
-    scanner::{self, FsEntry, FsFileType},
-    scanner2,
+    scanner_legacy::{self, FsEntry, FsFileType},
 };
 
 use clap::Parser;
@@ -225,14 +225,14 @@ fn read_or_rescan_fs_entries(args: &Args, root: &Path, exclude_globs: &GlobSet) 
             "Reading fs_entries from input file {}",
             fs_entries_infile.display()
         );
-        scanner::read_fs_entries_from_file(fs_entries_infile).expect(&format!(
+        scanner_legacy::read_fs_entries_from_file(fs_entries_infile).expect(&format!(
             "Could not find fs_entries file '{}'",
             fs_entries_infile.display()
         ))
     } else {
         let mut fs_entries = vec![];
         let ti = Instant::now();
-        scanner::scan(
+        scanner_legacy::scan(
             &root,
             &mut fs_entries,
             //args.follow_links,
@@ -266,20 +266,20 @@ fn read_or_rescan_fs_entries_2(
     args: &Args,
     root: &Path,
     exclude_globs: &GlobSet,
-) -> scanner2::FsEntriesIndex {
+) -> FsEntriesIndex {
     if let Some(fs_entries_infile) = args.input_fs_entries_path.as_deref() {
         println!(
             "Reading fs_entries from input file {}",
             fs_entries_infile.display()
         );
 
-        return scanner2::read_fs_entries_from_file(fs_entries_infile).expect(&format!(
+        return FsEntriesIndex::read_from_file(fs_entries_infile).expect(&format!(
             "Could not find fs_entries file '{}'",
             fs_entries_infile.display()
         ));
     } else {
         let ti = Instant::now();
-        let fs_entries = scanner2::scan(&root, &exclude_globs).unwrap();
+        let fs_entries = fsentries::scan(&root, &exclude_globs).unwrap();
         let elapsed = ti.elapsed();
         println!(
             "Found {} fs_entries in {elapsed:?}",

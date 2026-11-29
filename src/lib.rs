@@ -1,5 +1,4 @@
 pub mod colors;
-pub mod fsentries_remappings;
+pub mod fsentries;
 pub mod reaper;
-pub mod scanner;
-pub mod scanner2;
+pub mod scanner_legacy;

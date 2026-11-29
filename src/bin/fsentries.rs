@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::path::PathBuf;
 
-use reaper_doctor::scanner2;
+use reaper_doctor::fsentries;
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -41,6 +41,10 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
 
+        /// Snapshot to merge; may be provided more than once
+        #[arg(long, required = true)]
+        input: Vec<PathBuf>,
+
         #[arg(long)]
         output: PathBuf,
     },
@@ -68,8 +72,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             run_index(root, exclude_paths_file, output)?;
         }
-        Command::Merge { config, output } => {
-            run_merge(config, output)?;
+        Command::Merge {
+            config,
+            input,
+            output,
+        } => {
+            run_merge(config, input, output)?;
         }
     }
 
@@ -86,7 +94,7 @@ fn run_index(
 
     log::info!("Scanning FS under {}", root.display());
     let start = Instant::now();
-    let fs_entries = scanner2::scan(&root, &exclude_globset)?;
+    let fs_entries = fsentries::scan(&root, &exclude_globset)?;
     let elapsed = start.elapsed();
 
     log::info!(
@@ -101,7 +109,14 @@ fn run_index(
     Ok(())
 }
 
-fn run_merge(config: PathBuf, output: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    // Read the remapping config, load snapshots, and merge them.
-    todo!()
+fn run_merge(
+    config: PathBuf,
+    inputs: Vec<PathBuf>,
+    output: PathBuf,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let remappings = fsentries::FsEntriesRemappings::read_from_yaml(&config)?;
+    let merged = fsentries::merge::merge_index_files(&inputs, &remappings)?;
+    merged.write_to_file(&output)?;
+    log::info!("Merged index written to '{}'", output.display());
+    Ok(())
 }
