@@ -1,11 +1,14 @@
-mod colors;
-mod reaper;
-mod scanner;
+use reaper_doctor::{
+    colors,
+    reaper::ReaperProject,
+    scanner::{self, FsEntry, FsFileType},
+    scanner2,
+};
+
 use clap::Parser;
 use colors::bold;
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use reaper::ReaperProject;
-use scanner::{FsEntry, FsFileType};
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -114,7 +117,7 @@ fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> io::Re
             if !item_media_path.exists() {
                 // needs media online, but is what we want! todo change back.
                 //if !path_set.contains(&item_media_path.as_path()) {
-                eprintln!(
+                log::error!(
                     "Missing media: '{}' \n Track: {} Item: {}",
                     item.source_path.display(),
                     track.name,
@@ -169,7 +172,7 @@ fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> io::Re
                         .canonicalize()?;
 
                     if !destination.starts_with(&project_dir) {
-                        eprintln!(
+                        log::error!(
                             "WARNING: the destination path '{}' is outside the project folder '{}'",
                             item_media_path.display(),
                             project_dir.display()
@@ -259,7 +262,48 @@ fn read_or_rescan_fs_entries(args: &Args, root: &Path, exclude_globs: &GlobSet) 
     }
 }
 
+fn read_or_rescan_fs_entries_2(
+    args: &Args,
+    root: &Path,
+    exclude_globs: &GlobSet,
+) -> scanner2::FsEntriesIndex {
+    if let Some(fs_entries_infile) = args.input_fs_entries_path.as_deref() {
+        println!(
+            "Reading fs_entries from input file {}",
+            fs_entries_infile.display()
+        );
+
+        return scanner2::read_fs_entries_from_file(fs_entries_infile).expect(&format!(
+            "Could not find fs_entries file '{}'",
+            fs_entries_infile.display()
+        ));
+    } else {
+        let ti = Instant::now();
+        let fs_entries = scanner2::scan(&root, &exclude_globs).unwrap();
+        let elapsed = ti.elapsed();
+        println!(
+            "Found {} fs_entries in {elapsed:?}",
+            fs_entries.dirs_index.len()
+        );
+
+        let fs_entries_write_path = match &args.output {
+            Some(path) => path.clone(),
+            None => PathBuf::from("reaper-scanner.fsentries2"),
+        };
+
+        println!(
+            "Writing fs_entries to disk at {}",
+            fs_entries_write_path.display()
+        );
+        fs_entries.write_to_file(&fs_entries_write_path).unwrap();
+        println!("Writing fs_entries completed");
+
+        fs_entries
+    }
+}
+
 fn main() -> std::io::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
 
     let exclude_globs = match &args.exclude_paths_file {
@@ -273,12 +317,15 @@ fn main() -> std::io::Result<()> {
         .expect("Cannot inspect root dir")
         .file_type();
     if !root_type.is_dir() {
-        eprintln!("Root path is not a dir: {}", root.display());
+        log::error!("Root path is not a dir: {}", root.display());
         std::process::exit(2);
     };
 
-    let fs_entries = read_or_rescan_fs_entries(&args, &root, &exclude_globs);
+    //let fs_entries = read_or_rescan_fs_entries(&args, &root, &exclude_globs);
 
+    let fs_entries2 = read_or_rescan_fs_entries_2(&args, &root, &exclude_globs);
+
+    /*
     for entry in &filter_rpp_projects(&fs_entries) {
         println!("{}", entry.display());
 
@@ -286,6 +333,7 @@ fn main() -> std::io::Result<()> {
 
         scan_missing_rpp_media(&rpp, &fs_entries)?;
     }
+    */
 
     Ok(())
 }
