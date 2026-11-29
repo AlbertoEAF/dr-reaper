@@ -19,3 +19,10 @@ env_logger = "0.11"
 debug = true
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["-Clink-arg=-Wl,--no-rosegment"]
+
+
+[lints.rust]
+unused_must_use = "deny"
+dead_code = "allow"
+#unused_variables = "allow"
+unused_imports = "allow"

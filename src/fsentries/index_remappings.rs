@@ -1,3 +1,5 @@
+#![allow(unused)]
+
 use serde::Deserialize;
 use std::{
     fs::File,

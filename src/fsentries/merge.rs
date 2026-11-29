@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 
@@ -9,15 +10,17 @@ pub fn merge_index_files(
     remappings: &FsEntriesRemappings,
 ) -> io::Result<FsEntriesIndex> {
     let mut index = FsEntriesIndex::read_from_file(&inputs[0])?;
+    let mut dir_index = index.dir_paths()?;
     for other_path in &inputs[1..] {
         let other = FsEntriesIndex::read_from_file(other_path)?;
-        merge(&mut index, &other, remappings);
+        merge(&mut index, &mut dir_index, &other, remappings)?;
     }
     Ok(index)
 }
 
 fn merge(
-    this: &mut FsEntriesIndex,
+    index: &mut FsEntriesIndex,
+    dir_index: &mut HashMap<FsEntryRef, PathBuf>,
     other: &FsEntriesIndex,
     remappings: &FsEntriesRemappings,
 ) -> io::Result<()> {

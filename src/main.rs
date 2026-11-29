@@ -1,3 +1,5 @@
+#![allow(unused)]
+
 use reaper_doctor::{
     colors,
     fsentries::{self, scan, FsEntriesIndex},

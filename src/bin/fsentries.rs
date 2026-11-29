@@ -1,17 +1,15 @@
 use clap::{Parser, Subcommand};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use std::path::PathBuf;
 
 use reaper_doctor::fsentries;
 
-use std::collections::HashSet;
-use std::time::Instant;
 use std::{
     error::Error,
-    fs,
     fs::File,
-    io::{self, BufRead, BufReader, Write},
+    io::{BufRead, BufReader},
     path::Path,
+    path::PathBuf,
+    time::Instant,
 };
 
 #[derive(Parser)]
