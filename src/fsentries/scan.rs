@@ -16,7 +16,7 @@ fn read_dir_sorted(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
     for entry in entries {
         match entry {
             Ok(entry) => successful.push(entry),
-            Err(err) => log::error!("Cannot read an entry in {}: {err}", path.display()),
+            Err(err) => log::warn!("Cannot read an entry in {}: {err}", path.display()),
         }
     }
 
@@ -49,7 +49,7 @@ pub fn scan(path: &Path, exclude_globset: &GlobSet) -> Result<FsEntriesIndex, Er
         let dir_entries = match read_dir_sorted(&parent_dir_path) {
             Ok(entries) => entries,
             Err(err) => {
-                log::error!("Cannot read dir {}: {err}", &parent_dir_path.display());
+                log::warn!("Cannot read dir {}: {err}", &parent_dir_path.display());
                 continue;
             }
         };

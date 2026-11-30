@@ -5,6 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use super::FsEntriesRemappings;
 use super::{FsEntriesIndex, FsEntry, FsEntryKind, FsEntryRef};
 
+use crate::colors::bold;
+
 struct CachedFsIndex {
     index: FsEntriesIndex,
     forward_dir_index: HashMap<FsEntryRef, PathBuf>,
@@ -83,7 +85,7 @@ impl CachedFsIndex {
             dir_id = longest_partial_match.unwrap()._get_dir_id()?;
             let match_dir_path = self.dir_path(longest_partial_match.unwrap())?;
             log::debug!(
-                "Found partial match dir D{} '{}'",
+                "find_or_create_dir_id: Found partial match dir D{} '{}'",
                 dir_id.0,
                 match_dir_path.display()
             );
@@ -92,7 +94,7 @@ impl CachedFsIndex {
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?
                 .to_path_buf()
         } else {
-            log::debug!("No matching dir found!");
+            log::debug!("find_or_create_dir_id: No matching dir found!");
             dir_id = FsEntryRef(0);
             missing_path_suffix = path.to_path_buf();
         }
@@ -114,7 +116,7 @@ impl CachedFsIndex {
             let parent_dir_id = dir_id;
             dir_id = self.add_dir(parent_dir_id, path_chunk.as_path())?;
             log::debug!(
-                "Added dir D{} with path_chunk='{}' under D{}",
+                "find_or_create_dir_id: Added dir D{} with path_chunk='{}' under D{}",
                 dir_id.0,
                 path_chunk.display(),
                 parent_dir_id.0
@@ -133,33 +135,56 @@ pub fn merge_index_files(
     let mut index = CachedFsIndex::new(FsEntriesIndex::read_from_file(&inputs[0])?)?;
     for other_path in &inputs[1..] {
         let other = FsEntriesIndex::read_from_file(other_path)?;
-        merge(&mut index, &other, remappings)?;
+        merge(&mut index, other, remappings)?;
     }
     Ok(index.into_inner())
 }
 
 fn merge(
     index: &mut CachedFsIndex,
-    other: &FsEntriesIndex,
+    other: FsEntriesIndex,
     remappings: &FsEntriesRemappings,
 ) -> io::Result<()> {
-    let remappings = remappings.find_host_pair(&index.index.hostname, &other.hostname);
+    let remappings = remappings.find_host_pair(&other.hostname, &index.index.hostname);
 
     let mut id_remappings = HashMap::<FsEntryRef, FsEntryRef>::new();
 
     for (dir_ref, dir_entry) in other.dirs_index.iter() {
         let dir_path = other.path(&dir_entry)?;
-        let remapped_path = remappings.remapped(&dir_path)?;
-        let remapped_dir_ref = index.find_or_create_dir_id(&remapped_path.unwrap_or(dir_path))?;
-        id_remappings.insert(*dir_ref, remapped_dir_ref);
+
+        let (target_path, was_path_remapped) = match remappings.remapped(&dir_path)? {
+            Some(mapped_path) => (mapped_path, true),
+            None => (dir_path.clone(), false),
+        };
+        let remapped_dir_ref = index.find_or_create_dir_id(&target_path)?;
+        if remapped_dir_ref != *dir_ref {
+            log::debug!(
+                "merge: Remapped dir D{} '{}' -> D{} {}",
+                dir_ref.0,
+                dir_path.display(),
+                remapped_dir_ref.0,
+                if was_path_remapped {
+                    target_path.display()
+                } else {
+                    Path::new("").display()
+                }
+            );
+            id_remappings.insert(*dir_ref, remapped_dir_ref);
+        } else if was_path_remapped {
+            log::debug!(
+                "merge: Remapped dir D{} from '{}' -> '{}'",
+                dir_ref.0,
+                dir_path.display(),
+                target_path.display()
+            );
+        }
     }
 
-    for file in &other.files_index {
-        index.index.files_index.insert(FsEntry {
-            parent_id: *id_remappings.get(&file.parent_id).unwrap(),
-            path_chunk: file.path_chunk.clone(),
-            kind: file.kind.clone(),
-        });
+    for mut file in other.files_index {
+        file.parent_id = *id_remappings
+            .get(&file.parent_id)
+            .unwrap_or(&file.parent_id);
+        index.index.files_index.insert(file);
     }
 
     Ok(())
