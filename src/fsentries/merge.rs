@@ -9,19 +9,16 @@ use crate::colors::bold;
 
 struct CachedFsIndex {
     index: FsEntriesIndex,
-    forward_dir_index: HashMap<FsEntryRef, PathBuf>,
     inverse_dir_index: HashMap<PathBuf, FsEntryRef>,
     next_id: u64,
 }
 
 impl CachedFsIndex {
     fn new(index: FsEntriesIndex) -> io::Result<Self> {
-        let forward_dir_index = index.dir_paths()?;
         let inverse_dir_index = index.inverse_dir_paths()?;
         let next_id = index.new_id();
         Ok(Self {
             index,
-            forward_dir_index,
             inverse_dir_index,
             next_id,
         })
@@ -29,22 +26,6 @@ impl CachedFsIndex {
 
     fn into_inner(self) -> FsEntriesIndex {
         self.index
-    }
-
-    fn dir_path(&self, entry: &FsEntry) -> io::Result<PathBuf> {
-        let dir = self.index.dirs_index.get(&entry._get_dir_id()?);
-        if dir.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Cannot find dir entry {:?} in index", &entry),
-            ));
-        } else {
-            return Ok(self
-                .forward_dir_index
-                .get(&dir.unwrap()._get_dir_id()?)
-                .unwrap()
-                .to_path_buf());
-        }
     }
 
     fn add_dir(&mut self, parent_id: FsEntryRef, path_chunk: &Path) -> io::Result<FsEntryRef> {
@@ -58,7 +39,6 @@ impl CachedFsIndex {
         let full_path = self.index.path(&dir_entry)?;
         self.index.dirs_index.insert(id, dir_entry);
         self.next_id += 1;
-        self.forward_dir_index.insert(id, full_path.clone());
         self.inverse_dir_index.insert(full_path, id);
         Ok(id)
     }
@@ -83,7 +63,7 @@ impl CachedFsIndex {
         let missing_path_suffix: PathBuf;
         if longest_partial_match.is_some() {
             dir_id = longest_partial_match.unwrap()._get_dir_id()?;
-            let match_dir_path = self.dir_path(longest_partial_match.unwrap())?;
+            let match_dir_path = self.index.path(longest_partial_match.unwrap())?;
             log::debug!(
                 "find_or_create_dir_id: Found partial match dir D{} '{}'",
                 dir_id.0,

@@ -35,14 +35,10 @@ pub fn scan(path: &Path, exclude_globset: &GlobSet) -> Result<FsEntriesIndex, Er
         kind: FsEntryKind::Dir { id: root_id },
     };
     dirs_index.insert(root_id, root);
-    let mut dir_queue = VecDeque::<FsEntryRef>::new();
-    dir_queue.push_back(root_id);
+    let mut dir_queue = VecDeque::<(FsEntryRef, PathBuf)>::new();
+    dir_queue.push_back((root_id, path.to_path_buf()));
 
-    while let Some(parent_dir_id) = dir_queue.pop_front() {
-        let parent_dir_path = dirs_index
-            .get(&parent_dir_id)
-            .expect("queued dir must exist.")
-            .path(&dirs_index)?;
+    while let Some((parent_dir_id, parent_dir_path)) = dir_queue.pop_front() {
         if exclude_globset.is_match(&parent_dir_path) {
             continue; // skipping.
         }
@@ -54,11 +50,11 @@ pub fn scan(path: &Path, exclude_globset: &GlobSet) -> Result<FsEntriesIndex, Er
             }
         };
         for entry in dir_entries {
-            if exclude_globset.is_match(&entry.path()) {
+            let entry_path = entry.path();
+            if exclude_globset.is_match(&entry_path) {
                 continue; // skipping.
             }
-            let path = entry.path();
-            let file_name = path.file_name().ok_or_else(|| {
+            let file_name = entry_path.file_name().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "path has no filename")
             })?;
             let path_chunk = PathBuf::from(file_name);
@@ -76,12 +72,12 @@ pub fn scan(path: &Path, exclude_globset: &GlobSet) -> Result<FsEntriesIndex, Er
             };
             let fs_entry = FsEntry {
                 parent_id: parent_dir_id,
-                path_chunk: path_chunk,
-                kind: kind,
+                path_chunk,
+                kind,
             };
-            if let FsEntryKind::Dir { id: dir_id } = &fs_entry.kind {
-                dir_queue.push_back(*dir_id);
-                dirs_index.insert(*dir_id, fs_entry);
+            if let FsEntryKind::Dir { id } = &fs_entry.kind {
+                dir_queue.push_back((*id, entry_path));
+                dirs_index.insert(*id, fs_entry);
             } else {
                 files_index.insert(fs_entry);
             }
