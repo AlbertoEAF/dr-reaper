@@ -95,7 +95,7 @@ impl FsEntriesIndex {
         FsEntryRef(self.new_id())
     }
 
-    pub(super) fn path(&self, entry: &FsEntry) -> io::Result<PathBuf> {
+    pub fn path(&self, entry: &FsEntry) -> io::Result<PathBuf> {
         Ok(entry.path(&self.dirs_index)?)
     }
 

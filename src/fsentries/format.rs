@@ -67,18 +67,19 @@ impl FsEntriesIndex {
     }
 }
 
-fn read_until_nul<'a>(
+fn read_until_sep<'a>(
     reader: &mut impl BufRead,
     buf: &'a mut Vec<u8>,
+    sep: u8,
 ) -> io::Result<Option<&'a str>> {
     buf.clear();
-    let n = reader.read_until(b'\0', buf)?;
+    let n = reader.read_until(sep, buf)?;
 
     if n == 0 {
         return Ok(None);
     }
 
-    if buf.last() == Some(&b'\0') {
+    if buf.last() == Some(&sep) {
         buf.pop();
     }
 
@@ -95,12 +96,12 @@ where
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
 }
 
-fn read_value<'a, T>(reader: &mut impl BufRead, buf: &'a mut Vec<u8>) -> io::Result<T>
+fn read_value<'a, T>(reader: &mut impl BufRead, buf: &'a mut Vec<u8>, sep: u8) -> io::Result<T>
 where
     T: FromStr,
     T::Err: Display,
 {
-    let text = read_until_nul(reader, buf)?;
+    let text = read_until_sep(reader, buf, sep)?;
     match text {
         Some(text) => parse_value::<T>(text),
         None => Err(io::Error::new(
@@ -123,6 +124,7 @@ fn parse_fsentries_hostname_header(header: String) -> io::Result<String> {
 
 impl FsEntriesIndex {
     pub fn read_from_file(path: &Path) -> io::Result<FsEntriesIndex> {
+        log::info!("Reading fsentries from '{}'", path.display());
         let mut dirs_index = HashMap::<FsEntryRef, FsEntry>::new();
         let mut files_index = HashSet::<FsEntry>::new();
         let mut reader = BufReader::new(File::open(path)?);
@@ -143,13 +145,16 @@ impl FsEntriesIndex {
         reader.read_line(&mut hostname_header)?;
         let hostname = parse_fsentries_hostname_header(hostname_header)?;
 
-        while let Some(text_kind_letter) = read_until_nul(&mut reader, &mut buf)? {
+        let sep = b'\0';
+
+        while let Some(text_kind_letter) = read_until_sep(&mut reader, &mut buf, sep)? {
             let entry: FsEntry = match text_kind_letter {
                 "D" => {
-                    let id = FsEntryRef(read_value::<u64>(&mut reader, &mut buf)?);
+                    let id = FsEntryRef(read_value::<u64>(&mut reader, &mut buf, sep)?);
 
-                    let parent_id = FsEntryRef(read_value::<u64>(&mut reader, &mut buf)?);
-                    let path_chunk = PathBuf::from(read_value::<String>(&mut reader, &mut buf)?);
+                    let parent_id = FsEntryRef(read_value::<u64>(&mut reader, &mut buf, sep)?);
+                    let path_chunk =
+                        PathBuf::from(read_value::<String>(&mut reader, &mut buf, sep)?);
 
                     FsEntry {
                         parent_id,
@@ -158,8 +163,9 @@ impl FsEntriesIndex {
                     }
                 }
                 "F" => {
-                    let parent_id = FsEntryRef(read_value::<u64>(&mut reader, &mut buf)?);
-                    let path_chunk = PathBuf::from(read_value::<String>(&mut reader, &mut buf)?);
+                    let parent_id = FsEntryRef(read_value::<u64>(&mut reader, &mut buf, sep)?);
+                    let path_chunk =
+                        PathBuf::from(read_value::<String>(&mut reader, &mut buf, sep)?);
 
                     FsEntry {
                         parent_id,
@@ -168,8 +174,9 @@ impl FsEntriesIndex {
                     }
                 }
                 "S" => {
-                    let parent_id = FsEntryRef(read_value::<u64>(&mut reader, &mut buf)?);
-                    let path_chunk = PathBuf::from(read_value::<String>(&mut reader, &mut buf)?);
+                    let parent_id = FsEntryRef(read_value::<u64>(&mut reader, &mut buf, sep)?);
+                    let path_chunk =
+                        PathBuf::from(read_value::<String>(&mut reader, &mut buf, sep)?);
 
                     FsEntry {
                         parent_id,

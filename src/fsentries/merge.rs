@@ -115,7 +115,11 @@ pub fn merge_index_files(
     let mut index = CachedFsIndex::new(FsEntriesIndex::read_from_file(&inputs[0])?)?;
     for other_path in &inputs[1..] {
         let other = FsEntriesIndex::read_from_file(other_path)?;
+
+        let start = std::time::Instant::now();
+        log::info!("Merging...");
         merge(&mut index, other, remappings)?;
+        log::info!("Merged in {:.2?}", start.elapsed());
     }
     Ok(index.into_inner())
 }
