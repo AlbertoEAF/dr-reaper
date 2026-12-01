@@ -1,8 +1,5 @@
 use clap::{Parser, Subcommand};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-
-use reaper_doctor::fsentries;
-
 use std::{
     error::Error,
     fs::File,
@@ -11,6 +8,8 @@ use std::{
     path::PathBuf,
     time::Instant,
 };
+
+use dr_reaper::fsentries;
 
 #[derive(Parser)]
 #[command(name = "fsentries", about = "Index and merge filesystem entries")]

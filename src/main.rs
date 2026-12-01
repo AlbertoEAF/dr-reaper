@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 
-use reaper_doctor::{
+use dr_reaper::{
     colors,
     fsentries::{self, FsEntriesIndex, FsEntryKind},
     reaper::{self, ReaperProject},

@@ -1,7 +1,5 @@
 //! Simple wrappers to provide a better API for colored terminal output.
 
-mod colors {}
-
 pub use colored::Colorize;
 use std::io;
 pub use std::io::IsTerminal;
