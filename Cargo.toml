@@ -26,3 +26,6 @@ unused_must_use = "deny"
 #dead_code = "allow"
 #unused_variables = "allow"
 #unused_imports = "allow"
+
+[registry]
+global-min-publish-age = "20 days"

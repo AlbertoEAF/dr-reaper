@@ -64,6 +64,7 @@ fn filter_rpp_projects(fs_entries: &FsEntriesIndex) -> io::Result<Vec<PathBuf>> 
         }
     }
 
+    rpp_paths.sort();
     Ok(rpp_paths)
 }
 
