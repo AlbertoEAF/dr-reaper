@@ -1,3 +1,7 @@
+//! Read and parse reaper projects in detail.
+//! Implemented internally with the library `rpp_parser`, it adds some
+//! niceties on top as well as stronger types.
+
 mod reaper {
     pub use rpp_parser::parser::parse_element;
     pub use rpp_parser::parser::Child;
@@ -14,21 +18,18 @@ use std::{
     process::{Command, Stdio},
 };
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct ReaperItem {
     pub name: String,
     pub source_path: PathBuf,
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct ReaperTrack {
     pub name: String,
     pub items: Vec<ReaperItem>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct ReaperProject {
     pub name: String,

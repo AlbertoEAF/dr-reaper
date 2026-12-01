@@ -1,11 +1,9 @@
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::FsEntriesRemappings;
 use super::{FsEntriesIndex, FsEntry, FsEntryKind, FsEntryRef};
-
-use crate::colors::bold;
 
 struct CachedFsIndex {
     index: FsEntriesIndex,

@@ -1,17 +1,6 @@
-#![allow(unused)]
-
-use reaper_doctor::{
-    colors,
-    fsentries::{self, scan, FsEntriesIndex},
-    reaper::ReaperProject,
-    scanner_legacy::{self, FsEntry, FsFileType},
-};
-
 use clap::Parser;
 use colors::bold;
 use globset::{Glob, GlobSet, GlobSetBuilder};
-
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 use std::{
@@ -20,6 +9,12 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Write},
     path::Path,
+};
+
+use reaper_doctor::{
+    colors,
+    fsentries::{self, FsEntriesIndex, FsEntryKind},
+    reaper::{self, ReaperProject},
 };
 
 #[derive(Parser)]
@@ -56,21 +51,27 @@ fn read_exclude_paths(path: &Path) -> Result<GlobSet, Box<dyn Error>> {
     Ok(builder.build()?)
 }
 
-fn filter_rpp_projects(fs_entries: &[FsEntry]) -> Vec<PathBuf> {
-    fs_entries
-        .iter()
-        .filter(|entry| {
-            entry.ftype == FsFileType::File
-                && entry
-                    .path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rpp"))
-        })
-        .map(|entry| entry.path.clone())
-        .collect()
+fn filter_rpp_projects(fs_entries: &FsEntriesIndex) -> io::Result<Vec<PathBuf>> {
+    let mut rpp_paths = Vec::<PathBuf>::new();
+
+    for entry in &fs_entries.files_index {
+        if entry.kind != FsEntryKind::File {
+            continue; // Ignore links.
+        }
+
+        let path = fs_entries.path(&entry)?;
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rpp"))
+        {
+            rpp_paths.push(path);
+        }
+    }
+
+    Ok(rpp_paths)
 }
 
-fn choose_path(candidates: &[&Path]) -> io::Result<Option<PathBuf>> {
+fn choose_path(candidates: &[PathBuf]) -> io::Result<Option<PathBuf>> {
     if candidates.is_empty() {
         return Ok(None);
     }
@@ -104,10 +105,13 @@ fn choose_path(candidates: &[&Path]) -> io::Result<Option<PathBuf>> {
     }
 }
 
-fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> io::Result<Vec<PathBuf>> {
-    println!("> Scanning missing media in {}", rpp.path.display());
+fn scan_missing_rpp_media(
+    rpp: &ReaperProject,
+    fs_entries: &FsEntriesIndex,
+) -> io::Result<Vec<PathBuf>> {
+    log::info!("> Scanning missing media in {}", rpp.path.display());
 
-    let path_set: HashSet<&Path> = fs_entries.iter().map(|f| f.path.as_path()).collect();
+    //let path_set: HashSet<&Path> = fs_entries.iter().map(|f| f.path.as_path()).collect();
 
     let mut items_count = 0;
     let mut missing_nonfixable = Vec::new();
@@ -119,19 +123,16 @@ fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> io::Re
             if !item_media_path.exists() {
                 // needs media online, but is what we want! todo change back.
                 //if !path_set.contains(&item_media_path.as_path()) {
-                log::error!(
+                log::warn!(
                     "Missing media: '{}' \n Track: {} Item: {}",
                     item.source_path.display(),
                     track.name,
                     item.name,
                 );
 
-                let file_name = item_media_path.file_name();
-                let candidates: Vec<&Path> = path_set
-                    .iter()
-                    .copied()
-                    .filter(|p| p.file_name() == file_name)
-                    .collect();
+                let file_name = item_media_path.file_name().unwrap();
+                let candidates: Vec<PathBuf> =
+                    fs_entries.get_file_paths_with_file_name(file_name)?;
 
                 if candidates.len() == 0 {
                     missing_nonfixable.push(item_media_path);
@@ -174,8 +175,8 @@ fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> io::Re
                         .canonicalize()?;
 
                     if !destination.starts_with(&project_dir) {
-                        log::error!(
-                            "WARNING: the destination path '{}' is outside the project folder '{}'",
+                        println!(
+                            "WARNING: The destination path '{}' is outside the project folder '{}'",
                             item_media_path.display(),
                             project_dir.display()
                         );
@@ -221,56 +222,9 @@ fn scan_missing_rpp_media(rpp: &ReaperProject, fs_entries: &[FsEntry]) -> io::Re
     Ok(missing_nonfixable)
 }
 
-fn read_or_rescan_fs_entries(args: &Args, root: &Path, exclude_globs: &GlobSet) -> Vec<FsEntry> {
+fn read_or_rescan_fs_entries(args: &Args, root: &Path, exclude_globs: &GlobSet) -> FsEntriesIndex {
     if let Some(fs_entries_infile) = args.input_fs_entries_path.as_deref() {
-        println!(
-            "Reading fs_entries from input file {}",
-            fs_entries_infile.display()
-        );
-        scanner_legacy::read_fs_entries_from_file(fs_entries_infile).expect(&format!(
-            "Could not find fs_entries file '{}'",
-            fs_entries_infile.display()
-        ))
-    } else {
-        let mut fs_entries = vec![];
-        let ti = Instant::now();
-        scanner_legacy::scan(
-            &root,
-            &mut fs_entries,
-            //args.follow_links,
-            &exclude_globs,
-        );
-        let elapsed = ti.elapsed();
-        println!("Found {} fs_entries in {elapsed:?}", fs_entries.len());
-
-        let fs_entries_write_path = match &args.output {
-            Some(path) => path.clone(),
-            None => PathBuf::from("reaper-scanner.fsentries"),
-        };
-
-        let mut fs_entries_file = io::BufWriter::new(
-            fs::File::create(&fs_entries_write_path).expect("Cannot write out fs_entries_file"),
-        );
-        println!(
-            "Writing fs_entries to disk at {}",
-            fs_entries_write_path.display()
-        );
-        for entry in &fs_entries {
-            writeln!(fs_entries_file, "{} {}", entry.ftype, entry.path.display()).unwrap();
-        }
-        println!("Writing fs_entries completed");
-
-        fs_entries
-    }
-}
-
-fn read_or_rescan_fs_entries_2(
-    args: &Args,
-    root: &Path,
-    exclude_globs: &GlobSet,
-) -> FsEntriesIndex {
-    if let Some(fs_entries_infile) = args.input_fs_entries_path.as_deref() {
-        println!(
+        log::info!(
             "Reading fs_entries from input file {}",
             fs_entries_infile.display()
         );
@@ -283,7 +237,7 @@ fn read_or_rescan_fs_entries_2(
         let ti = Instant::now();
         let fs_entries = fsentries::scan(&root, &exclude_globs).unwrap();
         let elapsed = ti.elapsed();
-        println!(
+        log::info!(
             "Found {} fs_entries in {elapsed:?}",
             fs_entries.dirs_index.len()
         );
@@ -293,12 +247,12 @@ fn read_or_rescan_fs_entries_2(
             None => PathBuf::from("reaper-scanner.fsentries2"),
         };
 
-        println!(
+        log::info!(
             "Writing fs_entries to disk at {}",
             fs_entries_write_path.display()
         );
         fs_entries.write_to_file(&fs_entries_write_path).unwrap();
-        println!("Writing fs_entries completed");
+        log::info!("Writing fs_entries completed");
 
         fs_entries
     }
@@ -323,19 +277,15 @@ fn main() -> std::io::Result<()> {
         std::process::exit(2);
     };
 
-    //let fs_entries = read_or_rescan_fs_entries(&args, &root, &exclude_globs);
+    let fs_entries = read_or_rescan_fs_entries(&args, &root, &exclude_globs);
 
-    let fs_entries2 = read_or_rescan_fs_entries_2(&args, &root, &exclude_globs);
-
-    /*
-    for entry in &filter_rpp_projects(&fs_entries) {
-        println!("{}", entry.display());
+    for entry in &filter_rpp_projects(&fs_entries)? {
+        log::info!("{}", entry.display());
 
         let rpp = reaper::parse_reaper_project_media_files(&std::path::absolute(entry).unwrap());
 
         scan_missing_rpp_media(&rpp, &fs_entries)?;
     }
-    */
 
     Ok(())
 }
