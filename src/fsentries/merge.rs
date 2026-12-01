@@ -134,7 +134,7 @@ fn merge(
     for (dir_ref, dir_entry) in other.dirs_index.iter() {
         let dir_path = other.path(&dir_entry)?;
 
-        let (target_path, was_path_remapped) = match remappings.remapped(&dir_path)? {
+        let (target_path, was_path_remapped) = match remappings.remapped(&dir_path) {
             Some(mapped_path) => (mapped_path, true),
             None => (dir_path.clone(), false),
         };

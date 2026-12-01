@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 clap = { version = "4.6.8", features = ["derive"] }
 colored = "3.1.1"
-#flamegraph = "0.6.15"
 globset = "0.4.21"
 rpp-parser = "0.1.1"
 serde = { version = "1", features = ["derive"] }
@@ -14,7 +13,8 @@ serde_yaml_ng = "0.10"
 hostname = "0.4"
 log = "0.4"
 env_logger = "0.11"
-        
+pathdiff = "0.2"
+
 [profile.release]
 debug = true
 [target.x86_64-unknown-linux-gnu]

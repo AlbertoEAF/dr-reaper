@@ -22,10 +22,6 @@ struct Args {
     /// Directory to scan
     root: PathBuf,
 
-    /// Do NOT follow symlinks
-    #[arg(short = 'l', long)]
-    exclude_symlinks: bool,
-
     /// Write output to a file
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -111,6 +107,17 @@ fn scan_missing_rpp_media(
 ) -> io::Result<Vec<PathBuf>> {
     log::info!("> Scanning missing media in {}", rpp.path.display());
 
+    let project_dir = rpp
+        .path
+        .parent()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Project path has no parent directory",
+            )
+        })?
+        .canonicalize()?;
+
     //let path_set: HashSet<&Path> = fs_entries.iter().map(|f| f.path.as_path()).collect();
 
     let mut items_count = 0;
@@ -120,11 +127,11 @@ fn scan_missing_rpp_media(
             items_count += 1;
             let item_media_path = rpp.get_item_media_path(item);
 
+            // TODO: could also exist but be outside the reaper folder. Dangerous. Those should be marked non-bundled/relocatable.
+
             if !item_media_path.exists() {
-                // needs media online, but is what we want! todo change back.
-                //if !path_set.contains(&item_media_path.as_path()) {
-                log::warn!(
-                    "Missing media: '{}' \n Track: {} Item: {}",
+                println!(
+                    "Missing media file '{}'\n Track: {} Item: {}",
                     item.source_path.display(),
                     track.name,
                     item.name,
@@ -153,26 +160,13 @@ fn scan_missing_rpp_media(
                             )
                         })?
                         .canonicalize()?;
-
                     let destination_name = item_media_path.file_name().ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::InvalidInput,
                             "Destination path has no filename",
                         )
                     })?;
-
                     let destination = destination_dir.join(destination_name);
-
-                    let project_dir = rpp
-                        .path
-                        .parent()
-                        .ok_or_else(|| {
-                            io::Error::new(
-                                io::ErrorKind::InvalidInput,
-                                "Project path has no parent directory",
-                            )
-                        })?
-                        .canonicalize()?;
 
                     if !destination.starts_with(&project_dir) {
                         println!(
@@ -187,7 +181,7 @@ fn scan_missing_rpp_media(
                         project_dir.display()
                     );
                     println!("Copy file to project [y/N]? ");
-                    io::stdout().flush().unwrap();
+                    io::stdout().flush()?;
 
                     let mut input = String::new();
                     io::stdin().read_line(&mut input).unwrap();
@@ -280,8 +274,6 @@ fn main() -> std::io::Result<()> {
     let fs_entries = read_or_rescan_fs_entries(&args, &root, &exclude_globs);
 
     for entry in &filter_rpp_projects(&fs_entries)? {
-        log::info!("{}", entry.display());
-
         let rpp = reaper::parse_reaper_project_media_files(&std::path::absolute(entry).unwrap());
 
         scan_missing_rpp_media(&rpp, &fs_entries)?;

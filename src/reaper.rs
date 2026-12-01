@@ -2,13 +2,8 @@
 //! Implemented internally with the library `rpp_parser`, it adds some
 //! niceties on top as well as stronger types.
 
-mod reaper {
-    pub use rpp_parser::parser::parse_element;
-    pub use rpp_parser::parser::Child;
-    pub use rpp_parser::parser::Element;
-}
-
 use crate::colors::bold;
+use rpp_parser::parser::{parse_element, Child, Element};
 use std::path::PathBuf;
 use std::{
     fmt::Display,
@@ -18,22 +13,28 @@ use std::{
     process::{Command, Stdio},
 };
 
+/// [`ReaperTrack`] item. Usually media item.
 #[derive(Debug)]
 pub struct ReaperItem {
     pub name: String,
     pub source_path: PathBuf,
 }
 
+/// [`ReaperProject`] track.
 #[derive(Debug)]
 pub struct ReaperTrack {
     pub name: String,
     pub items: Vec<ReaperItem>,
 }
 
+/// Wrapper of a parsed Reaper project (.rpp).
 #[derive(Debug)]
 pub struct ReaperProject {
+    /// Reaper project name.
     pub name: String,
+    /// Path of the .rpp file.
     pub path: PathBuf,
+    /// Tracks in the project.
     pub tracks: Vec<ReaperTrack>,
 }
 
@@ -47,21 +48,18 @@ impl ReaperProject {
     }
 }
 
-fn is_element_tagged<'a>(
-    child: &'a reaper::Child<'a>,
-    tag: &str,
-) -> Option<&'a reaper::Element<'a>> {
+/// Whether a given [`Element`] bears a given tag.
+fn is_element_tagged<'a>(child: &'a Child<'a>, tag: &str) -> Option<&'a Element<'a>> {
     match child {
-        reaper::Child::Element(element) if element.tag == tag => Some(element),
+        Child::Element(element) if element.tag == tag => Some(element),
         _ => None,
     }
 }
 
-fn find_reaper_line_tagged(children: &[reaper::Child], tag: &str) -> Option<String> {
+/// Finds the line with a gievn tag, and if it finds it returns the String at position 1 out of an array of possibly more strings.
+fn find_reaper_line_tagged(children: &[Child], tag: &str) -> Option<String> {
     children.iter().find_map(|c| match c {
-        reaper::Child::Line(line) if line.first() == Some(&tag) => {
-            line.get(1).copied().map(str::to_owned)
-        }
+        Child::Line(line) if line.first() == Some(&tag) => line.get(1).copied().map(str::to_owned),
         _ => None,
     })
 }
@@ -96,10 +94,11 @@ fn strip_useless_blocks(text: &str) -> String {
         .join("\n")
 }
 
+/// For dev. Opens a diff between two .rpp files.
 fn dev_dump_and_diff_failed_rpp_file(path: &Path, filtered: &str, parse_error: &impl Display) -> ! {
-    eprintln!("ERROR parsing project file: {parse_error}");
+    log::error!("Error parsing project file: {parse_error}");
     let myrpf = std::path::Path::new("/tmp/reaper-missing-files-finder.myrpf");
-    eprintln!(
+    log::error!(
         "Creating diagnostic file at {} and launching comparison",
         myrpf.display()
     );
@@ -132,6 +131,7 @@ fn dev_dump_and_diff_failed_rpp_file(path: &Path, filtered: &str, parse_error: &
     panic!("Could not parse project: {parse_error}");
 }
 
+/// Parses an .rpp path into a [`ReaperProject`], with all its [`ReaperTrack`] and their media items [`ReaperItem`].
 pub fn parse_reaper_project_media_files(path: &Path) -> ReaperProject {
     println!(
         "{}",
@@ -140,7 +140,7 @@ pub fn parse_reaper_project_media_files(path: &Path) -> ReaperProject {
 
     let text: String = fs::read_to_string(path).unwrap();
     let filtered: String = strip_useless_blocks(&text);
-    let project = match reaper::parse_element(&filtered) {
+    let project = match parse_element(&filtered) {
         Ok(project) => project,
         Err(parse_error) => dev_dump_and_diff_failed_rpp_file(path, &filtered, &parse_error),
     };
@@ -154,7 +154,7 @@ pub fn parse_reaper_project_media_files(path: &Path) -> ReaperProject {
     let mut tracks = Vec::new();
 
     for child in &project.children {
-        if let reaper::Child::Element(track) = child {
+        if let Child::Element(track) = child {
             if track.tag == "TRACK" {
                 let track_name = find_reaper_line_tagged(&track.children, "NAME")
                     .expect("Could not find track name!");
