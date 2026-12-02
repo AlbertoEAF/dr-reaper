@@ -50,6 +50,14 @@ struct Args {
     /// Read fs-entries from a prior listing
     #[arg(long)]
     input_fs_entries_path: Option<PathBuf>,
+
+    /// Skip processing rpp projects with multiple matching source
+    /// candidate files with different hashes.
+    ///
+    /// This is useful to skip handling projects whose files have to
+    /// be manually reviewed carefully.
+    #[arg(long)]
+    skip_multiple_source_groups: bool,
 }
 
 fn read_exclude_paths(path: &Path) -> Result<GlobSet, Box<dyn Error>> {
@@ -85,7 +93,10 @@ fn filter_rpp_projects(fs_entries: &FsEntriesIndex) -> io::Result<Vec<PathBuf>> 
     Ok(rpp_paths)
 }
 
-fn choose_path(candidates: &[PathBuf]) -> io::Result<Option<PathBuf>> {
+fn choose_path(
+    candidates: &[PathBuf],
+    skip_multiple_source_groups: bool,
+) -> io::Result<Option<PathBuf>> {
     if candidates.is_empty() {
         return Ok(None);
     }
@@ -102,12 +113,16 @@ fn choose_path(candidates: &[PathBuf]) -> io::Result<Option<PathBuf>> {
             Err(err) => return Err(err),
         }
     }
-    if !missing_candidates.is_empty() {
-        log::warn!("Skipping missing candidates {:?}", missing_candidates);
-    }
     entries.sort_by(|(hash_a, path_a), (hash_b, path_b)| {
         hash_a.cmp(hash_b).then_with(|| path_a.cmp(path_b))
     });
+    if skip_multiple_source_groups && entries.windows(2).any(|pair| pair[0].0 != pair[1].0) {
+        log::info!("Detected multiple source groups with different hashes. Skipping.");
+        return Ok(None); // Use `return None;` if the function doesn't return a Result.
+    }
+    if !missing_candidates.is_empty() {
+        log::warn!("Skipping missing candidates {:?}", missing_candidates);
+    }
 
     println!("\n\nChoose a file to use:");
     let mut last_different_hash = "";
@@ -149,6 +164,7 @@ fn has_windows_drive_prefix(s: &str) -> bool {
 fn scan_missing_rpp_media(
     rpp: &ReaperProject,
     fs_entries: &FsEntriesIndex,
+    skip_multiple_source_groups: bool,
 ) -> io::Result<Vec<PathBuf>> {
     let project_dir = rpp
         .path
@@ -229,7 +245,7 @@ fn scan_missing_rpp_media(
                     );
                     candidates[0].clone()
                 } else {
-                    let Some(path) = choose_path(&candidates)? else {
+                    let Some(path) = choose_path(&candidates, skip_multiple_source_groups)? else {
                         continue;
                     };
                     path
@@ -405,12 +421,14 @@ fn main() -> std::io::Result<()> {
         }
         let rpp = reaper::parse_reaper_project_media_files(&std::path::absolute(entry)?)?;
 
-        scan_missing_rpp_media(&rpp, &fs_entries)?;
+        scan_missing_rpp_media(&rpp, &fs_entries, args.skip_multiple_source_groups)?;
     }
     log::warn!(
         "Could not find the following.rpp files in disk: {:?}",
         missing_rpps
     );
+
+    log::info!("Finished scanning .rpp sessions");
 
     Ok(())
 }
