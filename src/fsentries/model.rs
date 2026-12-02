@@ -60,7 +60,7 @@ impl FsEntry {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "expected a directory",
-                ))
+                ));
             }
         }
     }
@@ -137,6 +137,7 @@ impl FsEntriesIndex {
                 entries.push(self.path(entry)?);
             }
         }
+        entries.sort();
         Ok(entries)
     }
 }

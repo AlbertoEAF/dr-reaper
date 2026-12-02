@@ -1,0 +1,12 @@
+host_pairs:
+  - from: alstorinator
+    to: alstrix-fedora
+    remaps:
+      - from: /mnt/zp1/tank/alberto
+        to: /mnt/nas/alberto-smb
+      - from: /mnt/zp1/tank/shared/bananana
+        to: /mnt/nas/bananana-smb
+      - from: /mnt/zp1/tank/media-library
+        to: /mnt/nas/media-library
+      - from: /mnt/zp1/tank/unencrypted
+        to: /mnt/nas/unencrypted

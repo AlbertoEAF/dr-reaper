@@ -4,6 +4,7 @@
 
 use crate::colors::bold;
 use rpp_parser::parser::{parse_element, Child, Element};
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::{
     fmt::Display,
@@ -18,6 +19,15 @@ use std::{
 pub struct ReaperItem {
     pub name: String,
     pub source_path: PathBuf,
+    pub is_win_path_format: bool,
+}
+
+impl ReaperItem {
+    pub fn get_media_filename(&self) -> &OsStr {
+        self.source_path
+            .file_name()
+            .expect("Reaper item source filename is always defined.")
+    }
 }
 
 /// [`ReaperProject`] track.
@@ -132,19 +142,16 @@ fn dev_dump_and_diff_failed_rpp_file(path: &Path, filtered: &str, parse_error: &
 }
 
 /// Parses an .rpp path into a [`ReaperProject`], with all its [`ReaperTrack`] and their media items [`ReaperItem`].
-pub fn parse_reaper_project_media_files(path: &Path) -> ReaperProject {
-    println!(
-        "{}",
-        bold(&format!("\n### Parsing .rpp {}", path.display()))
-    );
+pub fn parse_reaper_project_media_files(path: &Path) -> io::Result<ReaperProject> {
+    println!("{}", bold(&format!("\n# Parsing .rpp {}", path.display())));
 
-    let text: String = fs::read_to_string(path).unwrap();
+    let text: String = fs::read_to_string(path)?;
     let filtered: String = strip_useless_blocks(&text);
     let project = match parse_element(&filtered) {
         Ok(project) => project,
         Err(parse_error) => dev_dump_and_diff_failed_rpp_file(path, &filtered, &parse_error),
     };
-    println!(
+    log::debug!(
         "{:?} {:?} {:?}",
         project.tag,
         project.attr,
@@ -175,6 +182,7 @@ pub fn parse_reaper_project_media_files(path: &Path) -> ReaperProject {
                         Some(ReaperItem {
                             name: item_name,
                             source_path: PathBuf::from(source.replace('\\', "/")),
+                            is_win_path_format: source.contains('\\'),
                         })
                     })
                     .collect();
@@ -187,7 +195,7 @@ pub fn parse_reaper_project_media_files(path: &Path) -> ReaperProject {
         }
     }
 
-    ReaperProject {
+    Ok(ReaperProject {
         name: path
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -195,5 +203,5 @@ pub fn parse_reaper_project_media_files(path: &Path) -> ReaperProject {
             .to_owned(),
         path: path.to_path_buf(),
         tracks: tracks,
-    }
+    })
 }

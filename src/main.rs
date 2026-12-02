@@ -1,14 +1,15 @@
 use clap::Parser;
 use colors::bold;
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use std::path::PathBuf;
-use std::time::Instant;
+use sha2::{Digest, Sha256};
 use std::{
     error::Error,
     fs,
     fs::File,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::Path,
+    path::PathBuf,
+    time::Instant,
 };
 
 use dr_reaper::{
@@ -16,6 +17,22 @@ use dr_reaper::{
     fsentries::{self, FsEntriesIndex, FsEntryKind},
     reaper::{self, ReaperProject},
 };
+
+fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+
+    loop {
+        let bytes_read = file.read(&mut buffer)?;
+        if bytes_read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..bytes_read]);
+    }
+
+    Ok(hex::encode(hasher.finalize()))
+}
 
 #[derive(Parser)]
 struct Args {
@@ -73,41 +90,66 @@ fn choose_path(candidates: &[PathBuf]) -> io::Result<Option<PathBuf>> {
         return Ok(None);
     }
 
-    println!("Choose a file to use:");
-    for (i, path) in candidates.iter().enumerate() {
+    println!("Hashing candidates...");
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    let mut missing_candidates = Vec::new();
+    for path in candidates {
+        match sha256_file(path) {
+            Ok(hash) => entries.push((hash, path.clone())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                missing_candidates.push(path.display());
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    if !missing_candidates.is_empty() {
+        log::warn!("Skipping missing candidates {:?}", missing_candidates);
+    }
+    entries.sort_by(|(hash_a, path_a), (hash_b, path_b)| {
+        hash_a.cmp(hash_b).then_with(|| path_a.cmp(path_b))
+    });
+
+    println!("\n\nChoose a file to use:");
+    let mut last_different_hash = "";
+    for (i, (hash, path)) in entries.iter().enumerate() {
+        if hash != last_different_hash {
+            println!("\n -- group of files with same sha256 hash=[{}] --", hash);
+            last_different_hash = hash;
+        }
         println!("  {}) {}", i + 1, path.display());
     }
+    println!("");
 
     loop {
-        print!(
-            "Selection [1-{}, 0 to skip, e to abort]: ",
-            candidates.len()
-        );
+        print!("Selection [1-{}, s to skip, e to abort]: ", entries.len());
         io::stdout().flush()?;
-
         let mut input = String::new();
         io::stdin().read_line(&mut input)?;
 
         if input.trim() == "e" {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "User aborted"));
+        } else if input.trim() == "s" {
+            return Ok(None);
         }
 
         match input.trim().parse::<usize>() {
-            Ok(0) => return Ok(None),
-            Ok(n) if n <= candidates.len() => {
-                return Ok(Some(candidates[n - 1].to_path_buf()));
+            Ok(n) if n <= entries.len() => {
+                return Ok(Some(entries[n - 1].1.to_path_buf()));
             }
-            _ => println!("Please enter a number from 0 to {}.", candidates.len()),
+            _ => println!("Please enter a valid option."),
         }
     }
+}
+
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
 fn scan_missing_rpp_media(
     rpp: &ReaperProject,
     fs_entries: &FsEntriesIndex,
 ) -> io::Result<Vec<PathBuf>> {
-    log::info!("> Scanning missing media in {}", rpp.path.display());
-
     let project_dir = rpp
         .path
         .parent()
@@ -121,77 +163,158 @@ fn scan_missing_rpp_media(
 
     //let path_set: HashSet<&Path> = fs_entries.iter().map(|f| f.path.as_path()).collect();
 
+    // Updated by the user in case he wants all copies to be assumed on a given project after the first one.
+    let mut accept_all_copies_in_project = false;
+
     let mut items_count = 0;
     let mut missing_nonfixable = Vec::new();
     for track in &rpp.tracks {
         for item in &track.items {
             items_count += 1;
-            let item_media_path = rpp.get_item_media_path(item);
+            let reaper_media_source_path = item.source_path.clone();
 
-            // TODO: could also exist but be outside the reaper folder. Dangerous. Those should be marked non-bundled/relocatable.
+            if reaper_media_source_path.exists() || rpp.get_item_media_path(item).exists() {
+                continue; // No problem.
+            }
+            if cfg!(target_family = "windows") {
+                todo!("Windows path remappings not supported yet!");
+            }
 
-            if !item_media_path.exists() {
-                println!(
-                    "Missing media file '{}'\n Track: {} Item: {}",
-                    item.source_path.display(),
-                    track.name,
-                    item.name,
-                );
+            let reaper_media_item_dir = reaper_media_source_path.parent().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Destination path has no parent directory",
+                )
+            })?;
+            let reaper_media_item_filename = item.get_media_filename();
 
-                let file_name = item_media_path.file_name().unwrap();
-                let candidates: Vec<PathBuf> =
-                    fs_entries.get_file_paths_with_file_name(file_name)?;
+            if project_dir.join(reaper_media_item_filename).exists() {
+                continue; // Reaper can also find media files within
+                          // the project root folder even if the
+                          // described source path parent dir does not
+                          // match.
+            }
 
-                if candidates.len() == 0 {
-                    missing_nonfixable.push(item_media_path);
+            println!(
+                "Missing media file:\n Track name\t'{}'\n Item name\t'{}'\n Filepath\t'{}'",
+                track.name,
+                item.name,
+                item.source_path.display(),
+            );
+            if missing_nonfixable.contains(&reaper_media_source_path) {
+                log::warn!("Detected repeated non-fixable media item. Skipping.");
+                continue;
+            }
+
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            let mut unavailable_candidates: Vec<PathBuf> = Vec::new();
+            for value in fs_entries.get_file_paths_with_file_name(reaper_media_item_filename)? {
+                if value.exists() {
+                    candidates.push(value);
                 } else {
-                    let Some(chosen_src_path) = choose_path(&candidates)? else {
-                        continue; // User skipped.
+                    unavailable_candidates.push(value);
+                }
+            }
+            if !unavailable_candidates.is_empty() {
+                log::warn!("Missing candidates in disk: {:?}", unavailable_candidates);
+            }
+            if candidates.len() == 0 {
+                log::warn!("Non-fixable error! No candidates found.");
+                missing_nonfixable.push(reaper_media_source_path);
+            } else {
+                let chosen_src_path = if candidates.len() == 1 {
+                    println!(
+                        "Single candidate replacement found:\n\t'{}'",
+                        candidates[0].clone().display()
+                    );
+                    candidates[0].clone()
+                } else {
+                    let Some(path) = choose_path(&candidates)? else {
+                        continue;
                     };
-                    let chosen_src_path = chosen_src_path
-                        .canonicalize()
-                        .expect("Could not find src media file to copy.");
+                    path
+                };
+                let chosen_src_path = chosen_src_path
+                    .canonicalize()
+                    .expect("Could not find src media file to copy.");
 
-                    let destination_dir = item_media_path
+                let destination_dir = if item.is_win_path_format {
+                    // We cannot use windows paths in linux unless they were relative to the folder. Use the project dir instead.
+                    if reaper_media_item_dir.has_root()
+                        || has_windows_drive_prefix(&reaper_media_item_dir.to_string_lossy())
+                    {
+                        log::info!(
+                            "Detected Windows path with drive root that cannot be found on a Unix system. Using project dir instead (safest)."
+                        );
+                        project_dir.clone()
+                    } else {
+                        // Is relative path within project_dir in reaper .rpp format:
+                        project_dir.join(reaper_media_item_dir.to_path_buf())
+                    }
+                } else {
+                    if reaper_media_item_dir.has_root() {
+                        log::info!(
+                            "Target media item directory would be located outside project folder. Using project folder root instead (safest)."
+                        );
+                        project_dir.clone()
+                    } else {
+                        // Is relative path within project_dir in reaper .rpp format:
+                        project_dir.join(reaper_media_item_dir.to_path_buf())
+                    }
+                };
+
+                let destination = destination_dir.join(reaper_media_item_filename);
+
+                println!(
+                    "INFO: Will copy\n\tfrom\t'{}'\n\tto\t'{}'",
+                    chosen_src_path.display(),
+                    destination.display()
+                );
+                let mut input = String::new();
+                if !accept_all_copies_in_project {
+                    print!(
+                        "Copy file to project [Y (yes, default) / n (no) / a (yes to all in this project)]? "
+                    );
+                    io::stdout().flush()?;
+                    io::stdin().read_line(&mut input).unwrap();
+                    input = input.trim().to_string();
+                    if input.eq_ignore_ascii_case("a") {
+                        println!("Accepting all future missing file copies in project");
+                        accept_all_copies_in_project = true;
+                    }
+                }
+                if accept_all_copies_in_project
+                    || input.is_empty()
+                    || input.eq_ignore_ascii_case("y")
+                {
+                    let parent = destination
                         .parent()
-                        .ok_or_else(|| {
-                            io::Error::new(
-                                io::ErrorKind::InvalidInput,
-                                "Destination path has no parent directory",
-                            )
-                        })?
-                        .canonicalize()?;
-                    let destination_name = item_media_path.file_name().ok_or_else(|| {
+                        .expect("Must exist because we use absolute paths");
+
+                    fs::create_dir_all(parent).map_err(|err| {
                         io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "Destination path has no filename",
+                            err.kind(),
+                            format!(
+                                "cannot create destination directory '{}': {err}",
+                                parent.display()
+                            ),
                         )
                     })?;
-                    let destination = destination_dir.join(destination_name);
 
-                    if !destination.starts_with(&project_dir) {
-                        println!(
-                            "WARNING: The destination path '{}' is outside the project folder '{}'",
-                            item_media_path.display(),
-                            project_dir.display()
-                        );
-                    }
-                    println!(
-                        "INFO: Will copy '{}' to '{}'",
-                        item_media_path.display(),
-                        project_dir.display()
-                    );
-                    println!("Copy file to project [y/N]? ");
-                    io::stdout().flush()?;
+                    fs::copy(&chosen_src_path, &destination).map_err(|err| {
+                        io::Error::new(
+                            err.kind(),
+                            format!(
+                                "cannot copy '{}' to '{}': {err}",
+                                chosen_src_path.display(),
+                                destination.display()
+                            ),
+                        )
+                    })?;
 
-                    let mut input = String::new();
-                    io::stdin().read_line(&mut input).unwrap();
-                    if input.trim().eq_ignore_ascii_case("y") {
-                        fs::copy(chosen_src_path, item_media_path)?;
-                        println!("Item copied successfuly");
-                    } else {
-                        println!("User skipped copy.");
-                    }
+                    println!("Item copied successfuly");
+                } else {
+                    println!("User skipped copy.");
                 }
             }
         }
@@ -274,11 +397,20 @@ fn main() -> std::io::Result<()> {
 
     let fs_entries = read_or_rescan_fs_entries(&args, &root, &exclude_globs);
 
+    let mut missing_rpps = Vec::new();
     for entry in &filter_rpp_projects(&fs_entries)? {
-        let rpp = reaper::parse_reaper_project_media_files(&std::path::absolute(entry).unwrap());
+        if !entry.exists() {
+            missing_rpps.push(entry.clone());
+            continue;
+        }
+        let rpp = reaper::parse_reaper_project_media_files(&std::path::absolute(entry)?)?;
 
         scan_missing_rpp_media(&rpp, &fs_entries)?;
     }
+    log::warn!(
+        "Could not find the following.rpp files in disk: {:?}",
+        missing_rpps
+    );
 
     Ok(())
 }
